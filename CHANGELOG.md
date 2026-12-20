@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-20
 
 ### Security
 - `CBOR.decode` limits nesting to `CBOR.defaultMaxDepth` (128) levels of arrays, maps and tags (RFC-0055). Before, the decoder recursed once per level with no limit, so 200 KB of `0x81` crashed the process with a stack overflow. Deeper input now throws `CBORError.nestingTooDeep(offset:)`.
