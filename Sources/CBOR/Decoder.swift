@@ -5,8 +5,13 @@ import Bytes
 
 /// CBOR decoder. Recursive descent over the major-type / additional-info
 /// schema in RFC 8949 § 3.
+///
+/// Hostile input is bounded (RFC-0055): arrays, maps and tags count toward
+/// `maxDepth`, and a declared length or count is checked against the bytes
+/// left before anything is allocated.
 enum Decoder {
-    static func decode(_ bytes: Bytes, cursor: inout Int) throws(CBORError) -> CBORValue {
+    static func decode(_ bytes: Bytes, cursor: inout Int, depth: Int, maxDepth: Int) throws(CBORError) -> CBORValue {
+        let start = cursor
         let leading = try readByte(bytes, cursor: &cursor)
         let majorType = leading >> 5
         let info = leading & 0x1F
@@ -29,17 +34,24 @@ enum Decoder {
         case 1:
             return .negative(argument)
         case 2:
-            return .byteString(try readBytes(bytes, cursor: &cursor, length: Int(argument)))
+            return .byteString(try readBytes(bytes, cursor: &cursor, length: argument))
         case 3:
-            let raw = try readBytes(bytes, cursor: &cursor, length: Int(argument))
+            let raw = try readBytes(bytes, cursor: &cursor, length: argument)
             guard isValidUTF8(raw.storage) else { throw .invalidUTF8 }
             return .textString(String(decoding: raw.storage, as: UTF8.self))
         case 4:
-            return try decodeArray(bytes: bytes, cursor: &cursor, count: Int(argument))
+            guard depth < maxDepth else { throw .nestingTooDeep(offset: start) }
+            // Every element takes at least one byte.
+            let count = try checkedCount(argument, bytesPerItem: 1, bytes: bytes, cursor: cursor)
+            return try decodeArray(bytes: bytes, cursor: &cursor, count: count, depth: depth + 1, maxDepth: maxDepth)
         case 5:
-            return try decodeMap(bytes: bytes, cursor: &cursor, count: Int(argument))
+            guard depth < maxDepth else { throw .nestingTooDeep(offset: start) }
+            // Every entry takes at least two bytes: a key and a value.
+            let count = try checkedCount(argument, bytesPerItem: 2, bytes: bytes, cursor: cursor)
+            return try decodeMap(bytes: bytes, cursor: &cursor, count: count, depth: depth + 1, maxDepth: maxDepth)
         case 6:
-            let inner = try decode(bytes, cursor: &cursor)
+            guard depth < maxDepth else { throw .nestingTooDeep(offset: start) }
+            let inner = try decode(bytes, cursor: &cursor, depth: depth + 1, maxDepth: maxDepth)
             return .tagged(argument, inner)
         default:
             // Unreachable — major types 0..6 covered above, 7 handled separately.
@@ -110,21 +122,32 @@ enum Decoder {
 
     // MARK: - Containers
 
-    private static func decodeArray(bytes: Bytes, cursor: inout Int, count: Int) throws(CBORError) -> CBORValue {
+    /// A declared element count, rejected as truncated when the remaining
+    /// input cannot hold that many elements. This keeps a 9-byte header from
+    /// reserving gigabytes, or trapping when the count exceeds `Int.max`.
+    private static func checkedCount(_ argument: UInt64, bytesPerItem: Int, bytes: Bytes, cursor: Int) throws(CBORError) -> Int {
+        let available = bytes.count - cursor
+        guard argument <= UInt64(available / bytesPerItem) else {
+            throw .truncated(needed: Int(clamping: argument), available: available)
+        }
+        return Int(argument)
+    }
+
+    private static func decodeArray(bytes: Bytes, cursor: inout Int, count: Int, depth: Int, maxDepth: Int) throws(CBORError) -> CBORValue {
         var items: [CBORValue] = []
         items.reserveCapacity(count)
         for _ in 0..<count {
-            items.append(try decode(bytes, cursor: &cursor))
+            items.append(try decode(bytes, cursor: &cursor, depth: depth, maxDepth: maxDepth))
         }
         return .array(items)
     }
 
-    private static func decodeMap(bytes: Bytes, cursor: inout Int, count: Int) throws(CBORError) -> CBORValue {
+    private static func decodeMap(bytes: Bytes, cursor: inout Int, count: Int, depth: Int, maxDepth: Int) throws(CBORError) -> CBORValue {
         var entries: [CBORValue.MapEntry] = []
         entries.reserveCapacity(count)
         for _ in 0..<count {
-            let key = try decode(bytes, cursor: &cursor)
-            let value = try decode(bytes, cursor: &cursor)
+            let key = try decode(bytes, cursor: &cursor, depth: depth, maxDepth: maxDepth)
+            let value = try decode(bytes, cursor: &cursor, depth: depth, maxDepth: maxDepth)
             entries.append(.init(key: key, value: value))
         }
         return .map(entries)
@@ -248,8 +271,12 @@ enum Decoder {
         return v
     }
 
-    private static func readBytes(_ bytes: Bytes, cursor: inout Int, length: Int) throws(CBORError) -> Bytes {
-        guard cursor + length <= bytes.count else { throw .truncated(needed: length, available: bytes.count - cursor) }
+    private static func readBytes(_ bytes: Bytes, cursor: inout Int, length argument: UInt64) throws(CBORError) -> Bytes {
+        let available = bytes.count - cursor
+        guard argument <= UInt64(available) else {
+            throw .truncated(needed: Int(clamping: argument), available: available)
+        }
+        let length = Int(argument)
         var out = Bytes(reservingCapacity: length)
         for i in 0..<length { out.append(bytes.storage[cursor + i]) }
         cursor += length

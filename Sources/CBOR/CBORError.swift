@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 The bare-swift Project Authors.
 
-/// Errors thrown by ``CBOR/decode(_:)``.
+/// Errors thrown by ``CBOR/decode(_:)`` and ``CBOR/decode(_:maxDepth:)``.
+///
+/// This enum is not frozen: a later minor release may add cases. Include a
+/// `default:` case when you `switch` over it.
 public enum CBORError: Error, Equatable, Sendable {
     /// Decoder ran out of bytes mid-message.
     case truncated(needed: Int, available: Int)
@@ -24,4 +27,9 @@ public enum CBORError: Error, Equatable, Sendable {
 
     /// Decoder finished a value but the input had more bytes after it.
     case trailingBytes(consumed: Int, total: Int)
+
+    /// Arrays, maps and tags were nested deeper than the decode's `maxDepth`
+    /// (``CBOR/defaultMaxDepth`` unless one was given). `offset` is the byte
+    /// where the container that crossed the limit starts.
+    case nestingTooDeep(offset: Int)
 }
