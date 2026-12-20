@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- `CBOR.decode` limits nesting to `CBOR.defaultMaxDepth` (128) levels of arrays, maps and tags (RFC-0055). Before, the decoder recursed once per level with no limit, so 200 KB of `0x81` crashed the process with a stack overflow. Deeper input now throws `CBORError.nestingTooDeep(offset:)`.
+- A declared array or map count, or a byte or text string length, larger than the remaining input now throws `truncated` before anything is allocated. Before, a 5-byte header (`9A 7F FF FF FF`) made the decoder reserve 2^31 elements and abort, and a count or length above `Int.max` (`9B FF FF FF FF FF FF FF FF`) trapped.
+
+### Added
+- `CBOR.decode(_:maxDepth:)` and `CBOR.defaultMaxDepth`.
+- `CBORError.nestingTooDeep(offset:)`. **Source-breaking** for an exhaustive `switch` over `CBORError`: add the case or a `default:`. `CBORError` is now documented as non-frozen.
+
 ## [0.3.0] - 2026-12-20
 
 ### Changed
